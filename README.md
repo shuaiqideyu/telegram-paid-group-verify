@@ -4,6 +4,28 @@
 
 适合社群、知识付费群、会员群等场景。支付渠道可插拔，默认对接 OkPay（HMAC-SHA256）。
 
+**作者**：[Telegram @yuuu](https://t.me/yuuu)
+
+仓库：https://github.com/shuaiqideyu/telegram-paid-group-verify
+
+---
+
+## 目录
+
+1. [功能一览](#功能一览)
+2. [架构](#架构)
+3. [技术栈](#技术栈)
+4. [完整部署教程](#完整部署教程)
+5. [环境变量（完整模板）](#环境变量完整模板)
+6. [支付流程（OkPay）](#支付流程okpay)
+7. [管理员指令](#管理员指令)
+8. [目录结构](#目录结构)
+9. [扩展支付渠道](#扩展支付渠道)
+10. [安全说明](#安全说明)
+11. [常见问题](#常见问题)
+12. [免责声明](#免责声明)
+13. [License](#license)
+
 ---
 
 ## 功能一览
@@ -52,7 +74,7 @@
 
 | 组件 | 版本 / 说明 |
 |---|---|
-| Python | 3.10+（推荐 3.11/3.12） |
+| Python | 3.10+（推荐 3.11 / 3.12） |
 | [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) | v22（含 JobQueue） |
 | aiohttp | 支付回调 HTTP 服务 |
 | 持久化 | 本地 JSON（`data/store.json`） |
@@ -60,80 +82,308 @@
 
 ---
 
-## 快速开始
+## 完整部署教程
 
-### 1. 前置条件
+下面按「从零到可收款」顺序写。假设你有一台 Linux 服务器（Debian / Ubuntu 均可），并已有一个域名能解析到该机器。
 
-1. 向 [@BotFather](https://t.me/BotFather) 创建 Bot，拿到 `BOT_TOKEN`
-2. 将 Bot 拉入**目标付费群**，并设为管理员（需「邀请用户」权限）
-3. 在目标群内对 Bot 发送 `/id`（或私聊 `/id` 查看当前会话 id），填写 `TARGET_GROUP_ID`
-4. 准备 OkPay 商户 `App ID` 与 `Token`（私聊 OkPay 商户机器人获取）
-5. 准备一台有**公网 HTTPS** 的机器（或反向代理），用于接收支付回调
+### 第 0 步：准备材料清单
 
-### 2. 安装
+| 材料 | 怎么拿 |
+|---|---|
+| Bot Token | 私聊 [@BotFather](https://t.me/BotFather) → `/newbot` → 复制 Token |
+| 你的 Telegram 数字 ID | 私聊 [@userinfobot](https://t.me/userinfobot)，或机器人上线后给它发 `/id` |
+| 目标付费群 | 新建超级群 / 现有群；记下群 ID（`-100` 开头） |
+| OkPay 商户 | 私聊 OkPay 商户机器人，开通商户，拿到 **App ID** + **Token** |
+| 域名 + HTTPS | 例如 `pay.example.com`，用于接收 OkPay 回调（必须公网可达） |
+
+> 机器人必须是目标群的**管理员**，并勾选「邀请用户」相关权限，否则无法生成进群链接。
+
+### 第 1 步：服务器基础环境
 
 ```bash
-git clone git@github.com:shuaiqideyu/telegram-paid-group-verify.git
+# 更新与依赖（Debian/Ubuntu 示例）
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip git nginx
+
+# 确认 Python 版本 ≥ 3.10
+python3 --version
+```
+
+建议开启 NTP，避免 OkPay 因时间偏差（±300 秒）拒签：
+
+```bash
+timedatectl status
+# 若未同步：sudo timedatectl set-ntp true
+```
+
+### 第 2 步：拉取代码并安装依赖
+
+```bash
+# 目录可自定，以下以 /opt 为例
+cd /opt
+sudo git clone https://github.com/shuaiqideyu/telegram-paid-group-verify.git
 cd telegram-paid-group-verify
 
+# 建议用项目级 venv，不要污染系统 Python
 python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+source .venv/bin/activate
+pip install -U pip
 pip install -r requirements.txt
-
-cp .env.example .env
-# 编辑 .env，至少填写 BOT_TOKEN / TARGET_GROUP_ID / ADMIN_IDS / OkPay 凭据
 ```
 
-### 3. 配置回调
-
-1. 将本机 webhook 端口（默认 `8090`）通过 Nginx / Caddy / Cloudflare Tunnel 暴露为 HTTPS
-2. 设置 `WEBHOOK_PUBLIC_BASE=https://your.domain`（不要末尾斜杠或按需统一）
-3. 在 OkPay 商户后台登记回调地址：
-
-   ```
-   https://your.domain/pay/okpay/callback
-   ```
-
-4. 若后台已配置全局回调，保持 `OKPAY_SEND_CALLBACK_URL=false`（下单重复传 `callback_url` 可能被拒）
-
-### 4. 启动
+### 第 3 步：配置 `.env`
 
 ```bash
-python -m bot.main
+cp .env.example .env
+chmod 600 .env
+nano .env   # 或 vim / VS Code Remote
 ```
 
-健康检查：`GET http://127.0.0.1:8090/health` → `{"status":"ok"}`
+**最少必填**（真实收款）：
+
+```env
+BOT_TOKEN=你的BotFather_Token
+ADMIN_IDS=你的Telegram数字ID
+TARGET_GROUP_ID=-100xxxxxxxxxx
+OKPAY_APP_ID=你的商户AppID
+OKPAY_TOKEN=你的商户Token
+WEBHOOK_PUBLIC_BASE=https://pay.example.com
+OKPAY_SEND_CALLBACK_URL=false
+```
+
+完整字段说明与模板见下文 [环境变量（完整模板）](#环境变量完整模板)，也可直接对照仓库根目录 [`.env.example`](.env.example)。
+
+**拿群 ID 的推荐流程：**
+
+1. 先把 `BOT_TOKEN`、`ADMIN_IDS` 填好，其它可先占位  
+2. 临时启动一次：`python -m bot.main`  
+3. 把机器人拉进目标群 → 设管理员 → **在群里发** `/id`  
+4. 把返回的 `-100...` 写入 `TARGET_GROUP_ID`，再重启
+
+### 第 4 步：配置 HTTPS 反代（Nginx）
+
+机器人进程在本机监听 `WEBHOOK_PORT`（默认 `8090`）。OkPay 回调必须走 **公网 HTTPS**，因此用 Nginx 做 TLS 终止并反代。
+
+1. 域名 `pay.example.com` A 记录指向服务器 IP  
+2. 申请证书（示例用 certbot；也可用宝塔面板一键 SSL）：
+
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d pay.example.com
+```
+
+3. 站点配置示例（路径按实际调整）：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name pay.example.com;
+
+    # ssl_certificate / ssl_certificate_key 由 certbot 或面板写入
+
+    location /pay/ {
+        proxy_pass http://127.0.0.1:8090;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /health {
+        proxy_pass http://127.0.0.1:8090/health;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+4. 确认 `.env` 里：
+
+```env
+WEBHOOK_PUBLIC_BASE=https://pay.example.com
+WEBHOOK_HOST=0.0.0.0
+WEBHOOK_PORT=8090
+```
+
+> 不要写尾斜杠。最终回调地址是：  
+> `https://pay.example.com/pay/okpay/callback`
+
+### 第 5 步：在 OkPay 登记回调
+
+1. 打开 OkPay 商户后台 / 商户机器人  
+2. 把全局回调地址设为：
+
+```text
+https://pay.example.com/pay/okpay/callback
+```
+
+3. 本项目保持：
+
+```env
+OKPAY_SEND_CALLBACK_URL=false
+```
+
+（后台已有全局回调时，下单再传 `callback_url` 可能被拒。）
+
+### 第 6 步：进程守护（systemd）
+
+创建服务文件 `/etc/systemd/system/paid-group-bot.service`：
+
+```ini
+[Unit]
+Description=Telegram Paid Group Verify Bot
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/telegram-paid-group-verify
+Environment=PATH=/opt/telegram-paid-group-verify/.venv/bin
+ExecStart=/opt/telegram-paid-group-verify/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=5
+
+# 可选：限制权限
+# ReadWritePaths=/opt/telegram-paid-group-verify/data
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now paid-group-bot
+sudo systemctl status paid-group-bot
+sudo journalctl -u paid-group-bot -f
+```
+
+用宝塔「Python 项目」时：启动文件选项目目录，启动命令：
+
+```bash
+.venv/bin/python -m bot.main
+```
+
+端口映射 / 反代仍指向本机 `8090`（或你改的 `WEBHOOK_PORT`）。
+
+### 第 7 步：验收清单
+
+按顺序打勾：
+
+| # | 检查项 | 怎么验 |
+|---|---|---|
+| 1 | 进程存活 | `systemctl status paid-group-bot` 为 active |
+| 2 | 健康检查 | `curl -s https://pay.example.com/health` → `{"status":"ok"}` |
+| 3 | 机器人私聊 | 私聊 Bot 发 `/start`，出现主菜单 |
+| 4 | 群权限 | 群内 `/id` 正常；Bot 为管理员且能邀请用户 |
+| 5 | 演示闭环 | 管理员发 `/paytest`，能收到一次性进群链接 |
+| 6 | 真实支付 | 点「付费进群」→ OkPay 付款 → 自动收到链接；日志有「收到 okpay 回调」 |
+| 7 | 返利 | 用邀请链接拉新用户付费 → 管理员确认 → OkPay 出款 |
+
+### 第 8 步：日常运维
+
+```bash
+# 看日志
+sudo journalctl -u paid-group-bot -n 200 --no-pager
+
+# 改 .env 后重启
+sudo systemctl restart paid-group-bot
+
+# 备份业务数据（很重要）
+cp data/store.json "data/store.json.bak.$(date +%F-%H%M%S)"
+```
+
+更新代码：
+
+```bash
+cd /opt/telegram-paid-group-verify
+source .venv/bin/activate
+git pull
+pip install -r requirements.txt
+sudo systemctl restart paid-group-bot
+```
 
 ---
 
-## 环境变量
+## 环境变量（完整模板）
 
-完整模板见 [`.env.example`](.env.example)。常用项：
+仓库内权威模板：[`.env.example`](.env.example)。下面按区块说明；复制整段到 `.env` 后改值即可。
 
-### Telegram
+### 完整示例（可复制）
+
+```env
+# ===== Telegram =====
+BOT_TOKEN=123456789:AA...your_bot_token_here
+BOT_USERNAME=
+CHANNEL=@your_channel
+ADMIN_IDS=123456789,987654321
+
+# ===== 目标付费群 =====
+TARGET_GROUP_ID=-1001234567890
+
+# ===== 客服 / 展示 =====
+SUPPORT_URL=https://t.me/your_support
+SUPPORT_USERNAME=your_support
+NOTIFY_USERNAME=your_admin
+ADMIN_USERNAME=your_admin
+
+# ===== 业务 =====
+CURRENCY=USDT
+ORDER_TTL_SECONDS=90
+REBATE_RATE=0.1
+WITHDRAW_MIN=20.0
+PRICE_TIERS=[{"max_paid":20,"price":66.0},{"max_paid":1000000,"price":88.0}]
+PRICE_DEFAULT=88.0
+
+# ===== OkPay =====
+PAYMENT_PROVIDER=okpay
+OKPAY_API_BASE=https://api.okaypay.me/shop/
+OKPAY_APP_ID=
+OKPAY_TOKEN=
+OKPAY_CALLBACK_URL=
+OKPAY_SEND_CALLBACK_URL=false
+
+# ===== Webhook =====
+WEBHOOK_HOST=0.0.0.0
+WEBHOOK_PORT=8090
+WEBHOOK_PUBLIC_BASE=https://pay.example.com
+```
+
+### 字段说明
+
+#### Telegram
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `BOT_TOKEN` | 是 | BotFather 发放的 Token |
-| `BOT_USERNAME` | 否 | 机器人 username；留空启动时自动获取 |
-| `ADMIN_IDS` | 是 | 管理员 Telegram 数字 ID，逗号分隔 |
-| `TARGET_GROUP_ID` | 是 | 付费目标群 ID（通常为 `-100...`） |
-| `CHANNEL` | 否 | 欢迎语展示的频道文案 |
-| `SUPPORT_URL` | 否 | 人工客服跳转链接 |
-| `SUPPORT_USERNAME` / `NOTIFY_USERNAME` / `ADMIN_USERNAME` | 否 | 展示用 username（不含 `@`） |
+| `BOT_TOKEN` | 是 | `@BotFather` 发放的 Token |
+| `BOT_USERNAME` | 否 | 不含 `@`；留空则启动时自动获取（邀请深链会用到） |
+| `CHANNEL` | 否 | 欢迎语展示文案；留空不显示该行 |
+| `ADMIN_IDS` | 是 | 管理员数字 ID，逗号分隔；控制后台指令与返利确认 |
 
-### 业务
+#### 目标群与客服
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `TARGET_GROUP_ID` | 是 | 付费群 ID，通常 `-100...` |
+| `SUPPORT_URL` | 否 | 「人工客服」按钮跳转的完整 URL |
+| `SUPPORT_USERNAME` | 否 | 展示用，不含 `@` |
+| `NOTIFY_USERNAME` | 否 | 展示用；真正收订单通知的人必须在 `ADMIN_IDS` |
+| `ADMIN_USERNAME` | 否 | 展示用 |
+
+#### 业务定价
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `CURRENCY` | `USDT` | 计价与支付币种 |
-| `ORDER_TTL_SECONDS` | `90` | 订单有效期（秒） |
-| `REBATE_RATE` | `0.1` | 返利比例（可被管理员在线配置覆盖） |
-| `WITHDRAW_MIN` | `20.0` | 提现门槛（展示/业务用） |
+| `CURRENCY` | `USDT` | 与 OkPay 币种一致：`USDT` / `TRX` / `CNY` |
+| `ORDER_TTL_SECONDS` | `90` | 订单有效秒数；超时前会查单兜底 |
+| `REBATE_RATE` | `0.1` | 返利比例；可被 `/config` 覆盖 |
+| `WITHDRAW_MIN` | `20.0` | 提现相关展示门槛 |
 | `PRICE_TIERS` | JSON | 阶梯定价，见下 |
-| `PRICE_DEFAULT` | `88.0` | 兜底价格 |
+| `PRICE_DEFAULT` | `88.0` | 阶梯解析失败时的兜底价 |
 
-`PRICE_TIERS` 示例：
+`PRICE_TIERS` 规则：
 
 ```json
 [
@@ -142,48 +392,56 @@ python -m bot.main
 ]
 ```
 
-含义：已付费人数 `< max_paid` 时命中该档；按 `max_paid` 升序匹配第一档。
+- 按 `max_paid` **升序**匹配  
+- 当「当前已付费人数 `< max_paid`」时命中该档  
+- 上例：第 1～20 个付费用户 66；之后 88  
 
-### 支付（OkPay）
+#### OkPay
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
 | `PAYMENT_PROVIDER` | 否 | 默认 `okpay` |
-| `OKPAY_APP_ID` | 是* | 商户 App ID |
-| `OKPAY_TOKEN` | 是* | 商户密钥（**仅本地算签，勿泄露**） |
 | `OKPAY_API_BASE` | 否 | 默认 `https://api.okaypay.me/shop/` |
-| `OKPAY_CALLBACK_URL` | 否 | 单笔回调覆盖；通常留空 |
-| `OKPAY_SEND_CALLBACK_URL` | 否 | 下单是否带 `callback_url`，默认 `false` |
+| `OKPAY_APP_ID` | 真实收款时是 | 商户 App ID（数字） |
+| `OKPAY_TOKEN` | 真实收款时是 | 商户密钥；**仅本地算签，勿泄露** |
+| `OKPAY_CALLBACK_URL` | 否 | 单笔回调覆盖；一般留空 |
+| `OKPAY_SEND_CALLBACK_URL` | 否 | 默认 `false`；后台已配全局回调时保持 false |
 
-\* 演示模式（`/paytest`）可不配支付凭据；真实收款必须配置。
+> 只用 `/paytest` 演示时，可不填 OkPay 凭据；要真实收款必须填写。
 
-### Webhook
+#### Webhook
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `WEBHOOK_HOST` | `0.0.0.0` | 监听地址 |
-| `WEBHOOK_PORT` | `8090` | 监听端口 |
-| `WEBHOOK_PUBLIC_BASE` | `http://127.0.0.1:8090` | 对外基址，用于拼回调 URL |
+| `WEBHOOK_PORT` | `8090` | 监听端口（Nginx 反代到这里） |
+| `WEBHOOK_PUBLIC_BASE` | — | 对外 HTTPS 基址，**不要**尾斜杠 |
+
+回调完整路径：
+
+```text
+{WEBHOOK_PUBLIC_BASE}/pay/okpay/callback
+```
 
 ---
 
 ## 支付流程（OkPay）
 
-1. **下单**：`POST /shop/payLink`，form-urlencoded  
-   签名：`sign = UPPER(HMAC_SHA256(base, token))`，请求携带 `id` / `timestamp` / `nonce` / `sign`
-2. **用户支付**：跳转 `pay_url`（Telegram 内 OkPay Bot）
+1. **下单**：`POST /shop/payLink`（form-urlencoded）  
+   签名：`sign = UPPER(HMAC_SHA256(base, token))`，请求带 `id` / `timestamp` / `nonce` / `sign`
+2. **用户支付**：打开返回的 `pay_url`（Telegram 内 OkPay）
 3. **回调**：`POST {WEBHOOK_PUBLIC_BASE}/pay/okpay/callback`  
    - 先验签（嵌套 `data` 按点号展开）  
    - 充值成功：`type=deposit` 且 `status=1`  
-   - 验签通过返回 HTTP 200；失败返回 400
-4. **结算**：标记订单已付 → 生成一次性进群链接 → 通知用户 / 管理员 → 有推荐人则进入返利确认
-5. **兜底**：订单 TTL 到期前主动 `checkDeposit`；已支付则补结算
+   - 成功回 HTTP 200；验签失败回 400
+4. **结算**：标记已付 → 发一次性进群链接 → 通知用户/管理员 → 有推荐人则待管理员确认返利
+5. **兜底**：订单到期前 `checkDeposit`；已支付则补结算
 
-实现入口：
+代码入口：
 
-- [`bot/services/payment/okpay.py`](bot/services/payment/okpay.py) — 渠道逻辑
-- [`bot/services/payment/okpay_sign.py`](bot/services/payment/okpay_sign.py) — HMAC-SHA256 签名
-- [`bot/webhook/server.py`](bot/webhook/server.py) — 回调服务
+- [`bot/services/payment/okpay.py`](bot/services/payment/okpay.py)
+- [`bot/services/payment/okpay_sign.py`](bot/services/payment/okpay_sign.py)
+- [`bot/webhook/server.py`](bot/webhook/server.py)
 
 ---
 
@@ -191,13 +449,13 @@ python -m bot.main
 
 | 指令 | 说明 |
 |---|---|
-| `/id` | 查看当前 chat_id（配置 `TARGET_GROUP_ID` 用） |
+| `/id` | 查看当前 `chat_id`（配 `TARGET_GROUP_ID`） |
 | `/stats` | 用户数 / 付费数 / 返利汇总 |
-| `/paytest` | 模拟支付成功，走通发链接 + 返利（无需真实支付） |
-| `/config` | 在线调整定价阶梯、返利比例等 |
-| `/cancel` | 取消当前配置编辑状态 |
+| `/paytest` | 模拟支付成功（无需真实付款） |
+| `/config` | 在线改定价阶梯、返利比例等 |
+| `/cancel` | 取消当前配置编辑 |
 
-支付成功与返利确认另有内联按钮，在管理员私聊通知中操作。
+支付成功通知、返利确认在管理员私聊的**内联按钮**里操作。
 
 ---
 
@@ -219,7 +477,7 @@ python -m bot.main
 │   └── webhook/server.py       # 回调 HTTP 服务
 ├── config.py                   # 环境变量加载
 ├── data/                       # 运行期数据（gitignore，勿提交）
-├── .env.example                # 配置模板
+├── .env.example                # 配置模板（请复制为 .env）
 ├── requirements.txt
 └── LICENSE
 ```
@@ -231,62 +489,39 @@ python -m bot.main
 1. 在 `bot/services/payment/` 新建实现，继承 `PaymentProvider`
 2. 实现 `create_payment` / `parse_callback`（可选 `query_paid`）
 3. 在 `bot/services/payment/__init__.py` 注册
-4. 设置 `PAYMENT_PROVIDER=<你的渠道名>`
+4. 设置 `PAYMENT_PROVIDER=<渠道名>`
 
-核心约定：
-
-- 回调必须先完成签名校验，再返回 `CallbackResult`
-- 金额使用精确字符串 / Decimal 语义，避免 float 重格式化导致验签失败
-- 结算入口统一走 `settle_and_deliver`，保证幂等
-
----
-
-## 部署建议
-
-- **进程守护**：systemd / Supervisor / 宝塔 Python 项目均可；本仓库不绑定特定面板
-- **反向代理**：Nginx / Caddy 终止 TLS，反代到 `WEBHOOK_PORT`
-- **时区与时钟**：OkPay 要求请求 `timestamp` 与服务器偏差在 ±300 秒内，请开启 NTP
-- **备份**：定期备份 `data/store.json`
-- **密钥**：`.env` 权限收紧（如 `chmod 600`），勿写入镜像层或公开 CI 日志
-- **扩容**：JSON 存储适合单机；若订单量很大，可自行替换 `store` 为数据库实现（接口集中在 `store.py`）
-
-示例 Nginx 片段：
-
-```nginx
-location /pay/ {
-    proxy_pass http://127.0.0.1:8090;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-```
+约定：回调先验签；金额按字符串语义；结算统一走 `settle_and_deliver`。
 
 ---
 
 ## 安全说明
 
-- **切勿**提交 `.env`、`data/*.json`、真实 Token / 商户密钥
-- OkPay `token` 只用于本地 HMAC 计算，请求体中不应出现明文密钥
-- 回调必须验签；本项目对失败请求返回非 2xx，避免被伪造通知骗结算
-- 进群链接为一次性；请提醒用户尽快使用，并视需要在群侧配合入群审核
-- 管理员接口（`/paytest`、`/config`、返利确认）仅 `ADMIN_IDS` 可操作
+- 不要提交 `.env`、`data/*.json`、真实 Token / 商户密钥
+- OkPay `token` 只用于本地 HMAC，请求体不应带明文密钥
+- 回调验签失败返回非 2xx，防止伪造到账
+- 进群链接一次性，提醒用户尽快使用
+- `/paytest`、`/config`、返利确认仅 `ADMIN_IDS` 可操作
+- 生产 `.env` 建议 `chmod 600`
 
 ---
 
 ## 常见问题
 
-**Q: 支付成功但没收到进群链接？**  
-检查回调是否打到公网地址、验签是否通过、Bot 是否仍有邀请权限；查看日志中「收到 okpay 回调」与结算记录。到期查单也会尝试补发。
+**支付成功但没收到进群链接？**  
+查：公网回调是否 200、日志是否「收到 okpay 回调」、Bot 是否仍有邀请权限、`TARGET_GROUP_ID` 是否正确。到期查单也会尝试补发。
 
-**Q: 下单报 `callback_url` 校验失败？**  
-后台已有全局回调时，保持 `OKPAY_SEND_CALLBACK_URL=false`。
+**下单报 `callback_url` 校验失败？**  
+后台已有全局回调时保持 `OKPAY_SEND_CALLBACK_URL=false`。
 
-**Q: 签名失败 / 身份认证失败？**  
-核对 `OKPAY_APP_ID`、`OKPAY_TOKEN`、服务器时间；金额请按字符串语义提交（实现内已处理）。
+**签名失败 / 身份认证失败？**  
+核对 `OKPAY_APP_ID`、`OKPAY_TOKEN`、服务器时间（NTP）。
 
-**Q: 无法生成进群链接？**  
-确认 Bot 为目标群管理员，且具备邀请用户 / 管理邀请链接权限；`TARGET_GROUP_ID` 正确。
+**无法生成进群链接？**  
+Bot 须为目标群管理员，并具备邀请用户 / 管理邀请链接权限。
+
+**健康检查不通？**  
+先 `curl 127.0.0.1:8090/health`，再查 Nginx 反代与证书；进程要用 `python -m bot.main` 启动（webhook 与 bot 同进程）。
 
 ---
 
@@ -298,4 +533,6 @@ location /pay/ {
 
 ## License
 
-[MIT](LICENSE) © shuaiqideyu
+[MIT](LICENSE)
+
+作者：[Telegram @yuuu](https://t.me/yuuu)
