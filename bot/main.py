@@ -20,7 +20,7 @@ from bot.services.payment import get_provider
 from bot.services.settlement import (
     delete_admin_notify_msg,
     handle_order_callback,
-    settle_and_notify,
+    settle_and_deliver,
 )
 from bot.services.store import store
 from bot.webhook.server import start_webhook
@@ -30,7 +30,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s | %(message)s",
 )
-log = logging.getLogger("xvbot-clone")
+log = logging.getLogger("paid-group-bot")
 
 
 async def expire_orders_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -48,8 +48,8 @@ async def expire_orders_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         # 兜底：标记过期前主动查单，已支付则通知管理员确认（防 OkPay 回调丢失漏单）。
         try:
             if await provider.query_paid(order_no):
-                log.info("到期前查单发现已支付，通知管理员 %s", order_no)
-                await settle_and_notify(context.bot, order_no)
+                log.info("到期前查单发现已支付，自动结算 %s", order_no)
+                await settle_and_deliver(context.bot, order_no)
                 continue
         except Exception as exc:  # noqa: BLE001 查单失败不阻断过期流程
             log.info("到期查单失败 %s: %s", order_no, exc)
@@ -59,7 +59,7 @@ async def expire_orders_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             await context.bot.send_message(
                 chat_id=order["user_id"],
-                text=texts.ORDER_EXPIRED_TEXT.format(order_no=order_no),
+                text=texts.ORDER_EXPIRED_TEXT,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -100,29 +100,33 @@ def build_application() -> Application:
         .build()
     )
 
+    # 仅私聊响应
+    pm = filters.ChatType.PRIVATE
+
     # 命令
-    application.add_handler(CommandHandler("start", start.start))
-    application.add_handler(CommandHandler("id", admin.chat_id))
-    application.add_handler(CommandHandler("stats", admin.stats))
-    application.add_handler(CommandHandler("paytest", admin.paytest))
-    application.add_handler(CommandHandler("config", config.config_cmd))
-    application.add_handler(CommandHandler("cancel", config.config_cancel))
+    application.add_handler(CommandHandler("start", start.start, filters=pm))
+    application.add_handler(CommandHandler("id", admin.chat_id, filters=pm))
+    application.add_handler(CommandHandler("stats", admin.stats, filters=pm))
+    application.add_handler(CommandHandler("paytest", admin.paytest, filters=pm))
+    application.add_handler(CommandHandler("config", config.config_cmd, filters=pm))
+    application.add_handler(CommandHandler("cancel", config.config_cancel, filters=pm))
 
     # 管理员配置输入（在主菜单之前拦截，处于编辑状态时优先处理）
     application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, config.config_text_input),
+        MessageHandler(pm & filters.TEXT & ~filters.COMMAND, config.config_text_input),
         group=-1,
     )
 
     # 主菜单（底部常驻键盘文本）
-    application.add_handler(MessageHandler(_text_eq(texts.BTN_JOIN), join.join))
-    application.add_handler(MessageHandler(_text_eq(texts.BTN_PROMOTE), promote.promote))
-    application.add_handler(MessageHandler(_text_eq(texts.BTN_RANK), ranking.ranking))
-    application.add_handler(MessageHandler(_text_eq(texts.BTN_SUPPORT), support.support))
+    application.add_handler(MessageHandler(pm & _text_eq(texts.BTN_JOIN), join.join))
+    application.add_handler(MessageHandler(pm & _text_eq(texts.BTN_PROMOTE), promote.promote))
+    application.add_handler(MessageHandler(pm & _text_eq(texts.BTN_RANK), ranking.ranking))
+    application.add_handler(MessageHandler(pm & _text_eq(texts.BTN_SUPPORT), support.support))
 
     # 内联回调
     application.add_handler(CallbackQueryHandler(config.config_callback, pattern=r"^cfg:"))
     application.add_handler(CallbackQueryHandler(handle_order_callback, pattern=r"^order:(confirm|reject):"))
+    application.add_handler(CallbackQueryHandler(handle_order_callback, pattern=r"^rebate:confirm:"))
     application.add_handler(CallbackQueryHandler(join.cancel_order, pattern=r"^order:cancel:"))
     application.add_handler(CallbackQueryHandler(promote.show_invites, pattern=r"^promote:invites$"))
     application.add_handler(CallbackQueryHandler(promote.show_rebates, pattern=r"^promote:rebates$"))

@@ -16,7 +16,7 @@ from aiohttp import web
 from telegram.ext import Application
 
 from bot.services.payment import get_provider
-from bot.services.settlement import settle_and_notify
+from bot.services.settlement import settle_and_deliver
 from config import settings
 
 log = logging.getLogger(__name__)
@@ -59,10 +59,12 @@ async def _okpay_callback(request: web.Request) -> web.Response:
     if result.ok and result.paid and result.order_no:
         # shield：OkPay webhook 超时断开会取消本请求协程，shield 保证发链接 /
         # 写存储 / 返利结算跑完，避免“钱到账但没发进群链接”。
-        await asyncio.shield(settle_and_notify(application.bot, result.order_no))
+        await asyncio.shield(settle_and_deliver(application.bot, result.order_no))
 
-    # 验签通过即回 success 让 OkPay 停止重试；验签失败回 fail。
-    return web.json_response({"status": "success" if result.ok else "fail"})
+    # 新协议：处理成功须回 HTTP 200；验签失败用 400，避免平台把坏请求当成功。
+    if result.ok:
+        return web.json_response({"status": "success"}, status=200)
+    return web.json_response({"status": "fail", "msg": result.message or "bad sign"}, status=400)
 
 
 async def _health(request: web.Request) -> web.Response:

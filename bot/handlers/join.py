@@ -36,6 +36,7 @@ async def join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 existing["currency"],
                 _remaining_seconds(existing),
             ),
+            parse_mode="HTML",
             reply_markup=keyboards.order_keyboard(existing["pay_url"], existing["order_no"]),
         )
         return
@@ -77,6 +78,7 @@ async def join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         texts.order_text(
             order_no, amount, settings.currency, settings.order_ttl_seconds
         ),
+        parse_mode="HTML",
         reply_markup=keyboards.order_keyboard(pay_url, order_no),
     )
 

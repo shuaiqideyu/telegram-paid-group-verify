@@ -103,6 +103,9 @@ class Store:
                 if ref is not None:
                     self._db["users"][str(ref)]["invite_count"] += 1
                 self._flush()
+                result = dict(user)
+                result["is_new"] = True
+                return result
             else:
                 changed = False
                 if username and user.get("username") != username:
@@ -113,7 +116,9 @@ class Store:
                     changed = True
                 if changed:
                     self._flush()
-            return dict(user)
+                result = dict(user)
+                result["is_new"] = False
+                return result
 
     def get_user(self, tg_id: int) -> dict[str, Any] | None:
         u = self._db["users"].get(str(tg_id))
@@ -257,7 +262,10 @@ class Store:
         return [dict(r) for r in self._db["rebates"] if r["to_user"] == tg_id]
 
     def ranking(self, top: int = 20) -> list[dict[str, Any]]:
-        users = list(self._db["users"].values())
+        users = [
+            u for u in self._db["users"].values()
+            if u["paid_count"] > 0 or u["invite_count"] > 0
+        ]
         users.sort(key=lambda u: (u["paid_count"], u["invite_count"]), reverse=True)
         return [dict(u) for u in users[:top]]
 

@@ -1,4 +1,4 @@
-"""动态定价：按已付费人数选档（前 N 个便宜，后续涨价）。
+"""动态定价：按已付费人数选档。返利 = 价格 × 比例。
 
 优先读 store 中管理员在线配置的阶梯，fallback 到 .env 静态配置。
 """
@@ -14,7 +14,7 @@ def _get_tiers() -> list[PriceTier]:
     if dynamic:
         try:
             return [
-                PriceTier(int(t["max_paid"]), float(t["price"]), float(t["rebate"]))
+                PriceTier(int(t["max_paid"]), float(t["price"]))
                 for t in dynamic
             ]
         except (KeyError, TypeError, ValueError):
@@ -22,26 +22,34 @@ def _get_tiers() -> list[PriceTier]:
     return settings.price_tiers
 
 
+def _get_rebate_rate() -> float:
+    """优先取管理员动态配置的返利比例。"""
+    dynamic = store.get_config("rebate_rate")
+    if dynamic is not None:
+        try:
+            return float(dynamic)
+        except (TypeError, ValueError):
+            pass
+    return settings.rebate_rate
+
+
 def _tier_for_paid_count(paid_count: int) -> PriceTier:
-    """根据当前已付费总人数，返回对应的价格档。"""
     tiers = _get_tiers()
     for tier in tiers:
         if paid_count < tier.max_paid:
             return tier
-    return tiers[-1] if tiers else PriceTier(1_000_000, settings.price_default, 8.0)
+    return tiers[-1] if tiers else PriceTier(1_000_000, settings.price_default)
 
 
 def current_tier() -> PriceTier:
-    """取当前已付费人数并返回对应 tier。"""
     paid_count = store.total_paid_count()
     return _tier_for_paid_count(paid_count)
 
 
 def current_price() -> float:
-    """当前入群价格。"""
     return current_tier().price
 
 
 def current_rebate() -> float:
-    """当前推荐奖励金额。"""
-    return current_tier().rebate
+    """当前推荐奖励 = 当前价格 × 返利比例。"""
+    return current_price() * _get_rebate_rate()

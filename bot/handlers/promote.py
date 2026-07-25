@@ -25,16 +25,14 @@ async def promote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         bot_username=bot_username,
         referral_code=record["referral_code"],
         invite_count=record["invite_count"],
-        balance=record["balance"],
         total_rebate=record["total_rebate"],
-        rebate_per_paid=pricing.current_rebate(),
-        withdraw_min=settings.withdraw_min,
+        rebate_rate=pricing._get_rebate_rate(),
     )
     link = f"https://t.me/{bot_username}/?start=p_{record['referral_code']}"
     share_url = f"https://t.me/share/url?url={quote(link)}&text={quote('一起来玩！')}"
 
     await update.effective_message.reply_text(
-        text, reply_markup=keyboards.promote_keyboard(share_url)
+        text, parse_mode="HTML", reply_markup=keyboards.promote_keyboard(share_url)
     )
 
 
@@ -43,7 +41,7 @@ async def show_invites(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await query.answer()
     invites = store.invites_of(query.from_user.id)
     text = texts.invite_records_text(invites) if invites else texts.INVITE_RECORDS_EMPTY
-    await query.message.reply_text(text)
+    await query.message.reply_text(text, parse_mode="HTML")
 
 
 async def show_rebates(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -56,4 +54,4 @@ async def show_rebates(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if rebates
         else texts.REBATE_RECORDS_EMPTY
     )
-    await query.message.reply_text(text)
+    await query.message.reply_text(text, parse_mode="HTML")

@@ -7,7 +7,7 @@ from __future__ import annotations
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from bot.services.settlement import settle_and_notify
+from bot.services.settlement import settle_and_deliver
 from bot.services.store import store
 from config import settings
 
@@ -27,10 +27,11 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     total_paid = sum(u["paid_count"] for u in users)
     total_rebate = sum(u["total_rebate"] for u in users)
     await update.effective_message.reply_text(
-        "📊 统计\n"
+        "📊 <b>统计</b>\n\n"
         f"用户数：{total_users}\n"
         f"累计付费次数：{total_paid}\n"
-        f"累计返利发放：{total_rebate:.2f}U"
+        f"累计返利发放：{total_rebate:.2f}U",
+        parse_mode="HTML",
     )
 
 
@@ -56,7 +57,7 @@ async def paytest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         order_no = mine[0]["order_no"]
 
-    ok = await settle_and_notify(context.bot, order_no)
+    ok = await settle_and_deliver(context.bot, order_no)
     await update.effective_message.reply_text(
-        f"模拟支付 {order_no}：{'已通知确认' if ok else '失败（见日志）'}"
+        f"模拟支付 {order_no}：{'成功' if ok else '失败（见日志）'}"
     )

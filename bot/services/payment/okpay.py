@@ -1,29 +1,25 @@
-"""OkPay 商户支付渠道实现。
-
-依据官方文档 `OkayPay (1).php` / `Okpay (1).txt`，并对齐发卡 / 积分机器人的生产实现：
+"""OkPay 商户支付渠道实现（HMAC-SHA256）。
 
 - 接口：``https://api.okaypay.me/shop/``，``POST`` **form-urlencoded**
-  （PHP ``http_build_query``；txt 文档里“数据格式 JSON”仅指回调，以 SDK 实际行为为准）。
-- 签名：``strtoupper(md5(urldecode(http_build_query(ksort(array_filter(data + id)))) + '&token=' + token))``。
-  ``array_filter`` 默认按 ``empty()`` 过滤（``""`` / ``"0"`` / ``0`` / ``False`` / ``[]``），
-  发送的 form 值必须使用签名后的字符串值，否则验签 100% 失败。
-- 回调：JSON / form 都兼容（实际主路径是 JSON）；先验签，
-  充值成功判定 = 顶层整体状态成功 + 内层 ``type == "deposit"`` 且 ``status == 1``。
-- 坑：OkPay 后台已登记全局回调地址时，下单再传 ``callback_url`` 会被对方安全校验拒绝
-  （“callback_url 参数验证失败”），故默认不传（``OKPAY_SEND_CALLBACK_URL=false``）。
+- 签名：``HMAC-SHA256(base, token)`` 大写十六进制；请求必带 ``id`` /
+  ``timestamp`` / ``nonce`` / ``sign``（见 ``okpay_sign``）
+- 回调：JSON 主路径；先验签（嵌套 ``data`` 按点号展开），充值成功 =
+  顶层 ``status=success`` + 内层 ``type=deposit`` 且 ``status=1``
+- 坑：OkPay 后台已登记全局回调地址时，下单再传 ``callback_url`` 可能被
+  安全校验拒绝，故默认不传（``OKPAY_SEND_CALLBACK_URL=false``）
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 import aiohttp
 
 from config import settings
 
+from . import okpay_sign
 from .base import CallbackResult, PaymentError, PaymentProvider
 
 log = logging.getLogger(__name__)
@@ -32,13 +28,22 @@ log = logging.getLogger(__name__)
 OKPAY_CALLBACK_PATH = "/pay/okpay/callback"
 
 
-class OkPayClient:
-    """OkPay 商户 HTTP 客户端（协议层）。
+def _amount_str(amount: float | Decimal | int | str) -> str:
+    """金额转签名友好字符串：不补零、不改精度（``35.0`` → ``35``，``100.5`` → ``100.5``）。"""
+    if isinstance(amount, str):
+        raw = amount.strip()
+    else:
+        try:
+            raw = format(Decimal(str(amount)), "f")
+        except (InvalidOperation, ValueError):
+            raw = str(amount)
+    if "." in raw:
+        raw = raw.rstrip("0").rstrip(".")
+    return raw or "0"
 
-    签名必须和 PHP 端逐字节一致：``array_filter`` → ``ksort`` → ``http_build_query``
-    → ``urldecode`` → ``&token=`` → ``md5`` → ``strtoupper``。``_php_*`` 工具精确对齐
-    PHP 对 ``""`` / ``"0"`` / ``0`` / ``False`` / ``[]`` 的 falsy 过滤行为。
-    """
+
+class OkPayClient:
+    """OkPay 商户 HTTP 客户端（HMAC-SHA256 协议层）。"""
 
     def __init__(
         self,
@@ -53,123 +58,58 @@ class OkPayClient:
         self.api_base = api_base if api_base.endswith("/") else api_base + "/"
         self._timeout = timeout
 
-    # ---------- PHP 兼容工具 ----------
-    @staticmethod
-    def _php_str(v: Any) -> str:
-        if isinstance(v, bool):
-            return "1" if v else ""
-        if isinstance(v, int):
-            return str(v)
-        if isinstance(v, float):
-            return f"{v:g}"
-        if isinstance(v, Decimal):
-            return f"{float(v):g}"
-        return str(v)
-
-    @staticmethod
-    def _php_falsy(v: Any) -> bool:
-        """对应 PHP ``array_filter`` 默认的 ``empty()`` 过滤规则。"""
-        if v is None:
-            return True
-        if isinstance(v, bool):
-            return not v
-        if isinstance(v, (int, float, Decimal)) and v == 0:
-            return True
-        if isinstance(v, str) and v in ("", "0"):
-            return True
-        if isinstance(v, (list, dict)) and len(v) == 0:
-            return True
-        return False
-
-    def _php_build_query(self, data: dict) -> str:
-        parts: list[str] = []
-        for k, v in data.items():
-            if isinstance(v, dict):
-                # 嵌套字典按 PHP http_build_query 输出为 ``k[subk]=v``。
-                for sub_k, sub_v in v.items():
-                    parts.append(f"{k}[{sub_k}]={self._php_str(sub_v)}")
-            else:
-                parts.append(f"{k}={self._php_str(v)}")
-        return "&".join(parts)
-
-    def _sign(self, data: dict) -> dict:
-        """对发送数据签名，返回可直接当 form body 发送的字符串字典（含 sign）。"""
-        data = dict(data)
-        data["id"] = self.app_id
-        filtered: dict[str, str] = {}
-        for k, v in data.items():
-            if not self._php_falsy(v):
-                filtered[k] = self._php_str(v)
-        sorted_data = dict(sorted(filtered.items()))
-        query = self._php_build_query(sorted_data) + "&token=" + self.token
-        filtered["sign"] = hashlib.md5(query.encode()).hexdigest().upper()
-        return filtered
-
     def verify_callback(self, data: Mapping[str, Any]) -> bool:
-        """验证回调签名。回调里嵌套的 ``data`` 字典需保留参与签名、不过滤。"""
-        incoming = str(data.get("sign", "")).upper()
-        if not incoming:
-            return False
-        filtered: dict[str, Any] = {}
-        for k, v in data.items():
-            if k == "sign":
-                continue
-            if isinstance(v, dict):
-                filtered[k] = v  # 嵌套 data 不过滤
-            elif not self._php_falsy(v):
-                filtered[k] = v
-        sorted_data = dict(sorted(filtered.items()))
-        query = self._php_build_query(sorted_data) + "&token=" + self.token
-        expected = hashlib.md5(query.encode()).hexdigest().upper()
-        return incoming == expected
+        """验证回调 / 成功响应签名（恒定时间比较）。"""
+        return okpay_sign.verify(dict(data), self.token)
 
-    # ---------- HTTP ----------
     async def _post(self, endpoint: str, data: dict) -> dict:
-        """统一 POST（form-urlencoded）。网络/解析异常统一降级为 ``code=-1``。"""
-        signed = self._sign(data)
+        """统一 POST（form-urlencoded）。成功响应先验签再信任。"""
+        signed = okpay_sign.signed_request(data, self.app_id, self.token)
         url = self.api_base + endpoint
         timeout = aiohttp.ClientTimeout(total=self._timeout)
         headers = {"User-Agent": "HTTP CLIENT"}
         try:
             async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                # ssl=False 对齐官方 PHP SDK（CURLOPT_SSL_VERIFYPEER=FALSE）与积分机器人实现。
-                async with session.post(url, data=signed, ssl=False) as resp:
+                async with session.post(url, data=signed) as resp:
                     body = await resp.text()
         except Exception as exc:  # noqa: BLE001 网络异常统一降级，由上层兜底/重试
             log.warning("OkPay %s 请求失败: %s", endpoint, exc)
-            return {"code": -1, "msg": str(exc)}
+            return {"status": "error", "msg": str(exc)}
         try:
-            return json.loads(body)
+            parsed = json.loads(body)
         except ValueError:
             log.warning("OkPay %s 响应非 JSON: %s", endpoint, body[:200])
-            return {"code": -1, "msg": f"invalid response: {body[:200]}"}
+            return {"status": "error", "msg": f"invalid response: {body[:200]}"}
+        if not isinstance(parsed, dict):
+            return {"status": "error", "msg": "invalid response shape"}
+        if parsed.get("status") == "success" and not self.verify_callback(parsed):
+            log.warning("OkPay %s 响应验签失败", endpoint)
+            return {"status": "error", "msg": "response signature invalid"}
+        return parsed
 
     @staticmethod
     def _is_success(resp: dict) -> bool:
-        if resp.get("status") == "success":
-            return True
-        try:
-            return int(resp.get("code")) in (200, 10000)
-        except (TypeError, ValueError):
-            return False
+        return resp.get("status") == "success"
 
     @staticmethod
     def _error_msg(resp: dict) -> str:
         return str(resp.get("msg") or resp.get("message") or "OkPay 未返回错误详情")
 
-    # ---------- 业务接口 ----------
     async def create_pay_link(
         self,
         *,
         unique_id: str,
-        amount: float,
+        amount: float | Decimal | str,
         coin: str,
         name: str = "",
         callback_url: str = "",
         return_url: str = "",
     ) -> tuple[bool, str, str, str]:
         """创建支付链接，返回 ``(success, pay_url, order_id, message)``。"""
-        payload: dict[str, Any] = {"amount": float(amount), "coin": coin}
+        payload: dict[str, Any] = {
+            "amount": _amount_str(amount),
+            "coin": coin,
+        }
         if unique_id:
             payload["unique_id"] = unique_id
         if name:
@@ -188,6 +128,8 @@ class OkPayClient:
     async def check_deposit(self, unique_id: str) -> tuple[int, float]:
         """对账查单，返回 ``(status, amount)``；status：0 未付款 / 1 已付款。"""
         resp = await self._post("checkDeposit", {"unique_id": unique_id})
+        if not self._is_success(resp):
+            return 0, 0.0
         d = resp.get("data") or {}
         try:
             status = int(d.get("status", 0) or 0)
@@ -199,13 +141,40 @@ class OkPayClient:
             amount = 0.0
         return status, amount
 
+    async def transfer(
+        self,
+        *,
+        unique_id: str,
+        amount: float | Decimal | str,
+        coin: str,
+        to_user_id: str | int,
+        name: str = "",
+        callback_url: str = "",
+    ) -> tuple[bool, str]:
+        """出款到指定用户（异步受理）。返回 ``(accepted, message)``。
+
+        接口成功仅表示受理；最终放款以回调 / ``checkTransfer`` 为准。
+        """
+        payload: dict[str, Any] = {
+            "amount": _amount_str(amount),
+            "coin": coin,
+            "to_user_id": to_user_id,
+        }
+        if unique_id:
+            payload["unique_id"] = unique_id
+        if name:
+            payload["name"] = name
+        if callback_url:
+            payload["callback_url"] = callback_url
+
+        resp = await self._post("transfer", payload)
+        if self._is_success(resp):
+            return True, ""
+        return False, self._error_msg(resp)
+
 
 def _business_fields(data: Mapping[str, Any]) -> tuple[Mapping[str, Any], bool]:
-    """取业务字段所在 dict 及是否为嵌套结构。
-
-    OkPay 回调可能把业务字段嵌在 ``data`` 子对象里（JSON 主路径），
-    也可能扁平铺在顶层（form 兜底），两种都兼容。
-    """
+    """取业务字段所在 dict 及是否为嵌套结构。"""
     nested = data.get("data")
     if isinstance(nested, dict):
         return nested, True
@@ -272,8 +241,7 @@ class OkpayProvider(PaymentProvider):
         except (TypeError, ValueError):
             amount = None
 
-        # 顶层整体状态：仅在嵌套回调里才有 status/code 这层，扁平回调跳过以免与
-        # 订单 status 混淆。顶层若给出整体状态则必须为成功（status=success / code∈{200,10000}）。
+        # 新协议：成功回调顶层必有 status=success + code=200 + sign。
         top_ok = True
         if nested:
             top_status = str(data.get("status", "")).lower()
@@ -281,7 +249,7 @@ class OkpayProvider(PaymentProvider):
             if top_status or top_code is not None:
                 code_ok = False
                 try:
-                    code_ok = int(top_code) in (200, 10000)
+                    code_ok = int(top_code) == 200
                 except (TypeError, ValueError):
                     code_ok = False
                 top_ok = top_status == "success" or code_ok

@@ -18,7 +18,7 @@ async def support(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
     await update.effective_message.reply_text(
-        texts.SUPPORT_TEXT, reply_markup=keyboards.support_keyboard(support_url)
+        texts.SUPPORT_TEXT, parse_mode="HTML", reply_markup=keyboards.support_keyboard(support_url)
     )
 
 

@@ -58,24 +58,23 @@ def _get_id_list(key: str) -> list[int]:
 class PriceTier:
     max_paid: int
     price: float
-    rebate: float
 
 
 def _get_price_tiers() -> list[PriceTier]:
     raw = _get("PRICE_TIERS")
     default_price = _get_float("PRICE_DEFAULT", 88.0)
     if not raw:
-        return [PriceTier(1_000_000, default_price, 8.0)]
+        return [PriceTier(1_000_000, default_price)]
     try:
         data = json.loads(raw)
         tiers = [
-            PriceTier(int(t["max_paid"]), float(t["price"]), float(t.get("rebate", 0)))
+            PriceTier(int(t["max_paid"]), float(t["price"]))
             for t in data
         ]
         tiers.sort(key=lambda t: t.max_paid)
         return tiers
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-        return [PriceTier(1_000_000, default_price, 8.0)]
+        return [PriceTier(1_000_000, default_price)]
 
 
 @dataclass(frozen=True)
@@ -97,6 +96,9 @@ class Settings:
     order_ttl_seconds: int = field(
         default_factory=lambda: _get_int("ORDER_TTL_SECONDS", 90)
     )
+    rebate_rate: float = field(
+        default_factory=lambda: _get_float("REBATE_RATE", 0.1)
+    )
     withdraw_min: float = field(
         default_factory=lambda: _get_float("WITHDRAW_MIN", 20.0)
     )
@@ -108,7 +110,7 @@ class Settings:
     payment_provider: str = field(
         default_factory=lambda: _get("PAYMENT_PROVIDER", "okpay")
     )
-    # OkPay 商户接口（https://api.okaypay.me/shop/）。凭据来自 OkPay 私聊机器人「商户信息」。
+    # OkPay 商户接口（HMAC-SHA256）。凭据来自 OkPay 私聊机器人「商户信息」；token 仅本地算签。
     okpay_app_id: int = field(default_factory=lambda: _get_int("OKPAY_APP_ID", 0))
     okpay_token: str = field(default_factory=lambda: _get("OKPAY_TOKEN"))
     okpay_api_base: str = field(

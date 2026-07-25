@@ -5,3 +5,8 @@ __pycache__/
 data/*.json
 *.log
 .DS_Store
+progress.md
+progress-archive.md
+.idea/
+.vscode/
+*.swp
