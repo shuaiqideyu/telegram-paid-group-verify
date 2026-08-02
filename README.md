@@ -1,5 +1,9 @@
 # Telegram 付费入群验证
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/)
+[![GitHub stars](https://img.shields.io/github/stars/shuaiqideyu/telegram-paid-group-verify?style=social)](https://github.com/shuaiqideyu/telegram-paid-group-verify/stargazers)
+
 生产可用的 Telegram **付费入群**机器人：用户私聊下单 → OkPay 收款 → 支付成功后自动发放**一次性进群链接**，并支持邀请返利、阶梯定价与管理员审核结算。
 
 适合社群、知识付费群、会员群等场景。支付渠道可插拔，默认对接 OkPay（HMAC-SHA256）。
