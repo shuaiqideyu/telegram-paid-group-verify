@@ -10,3 +10,8 @@ progress-archive.md
 .idea/
 .vscode/
 *.swp
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+*.db
+.cursor/
